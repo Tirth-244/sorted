@@ -22,3 +22,6 @@ npm-debug.log*
 .DS_Store
 .vscode/
 .idea/
+
+# Let's Encrypt certificates (generated on the server, never commit)
+certbot/

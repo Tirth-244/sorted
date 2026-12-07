@@ -1,0 +1,21 @@
+# Production overrides for EC2 (HTTPS with Let's Encrypt).
+# Enable on the server by adding this line to .env:
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.prod.yml
+# Local development ignores this file.
+
+services:
+  nginx:
+    ports:
+      - "443:443"
+    volumes:
+      - ./nginx/prod.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./certbot/www:/var/www/certbot:ro
+      - ./certbot/conf:/etc/letsencrypt:ro
+
+  # One-off container for issuing/renewing certificates (never runs on its own)
+  certbot:
+    image: certbot/certbot:latest
+    profiles: ["certbot"]
+    volumes:
+      - ./certbot/www:/var/www/certbot
+      - ./certbot/conf:/etc/letsencrypt
