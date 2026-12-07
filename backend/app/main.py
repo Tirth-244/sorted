@@ -24,10 +24,15 @@ async def lifespan(_app: FastAPI):
     logger.info("Shutting down %s", settings.app_name)
 
 
+is_production = settings.environment.lower() == "production"
+
 app = FastAPI(
     title=settings.app_name,
     version="0.1.0",
     lifespan=lifespan,
+    docs_url=None if is_production else "/docs",
+    redoc_url=None if is_production else "/redoc",
+    openapi_url=None if is_production else "/openapi.json",
 )
 
 app.add_middleware(
