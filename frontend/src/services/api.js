@@ -22,7 +22,7 @@ export function registerUnauthorizedHandler(callback) {
 
 const api = axios.create({
   baseURL: import.meta.env.VITE_API_BASE_URL || "/api/v1",
-  timeout: 45000,
+  timeout: 60000, // above the backend AI budget (45s) so retries can finish
   headers: {
     "Content-Type": "application/json",
   },

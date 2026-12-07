@@ -216,3 +216,82 @@ def test_ai_chat_handles_provider_errors_and_empty_confirm(
         headers=user_a_headers,
     )
     assert empty_confirm.status_code == 400
+
+
+class _FakeModels:
+    """Fake genai `client.models` that replays scripted errors per model."""
+
+    def __init__(self, script: dict[str, list[Exception | None]]) -> None:
+        self.script = script
+        self.calls: list[str] = []
+
+    def generate_content(self, *, model, contents, config):
+        self.calls.append(model)
+        outcome = self.script[model].pop(0)
+        if outcome is not None:
+            raise outcome
+        return SimpleNamespace(
+            candidates=[],
+            text='{"intent": "general_reply", "assistant_message": "Hi"}',
+        )
+
+
+def _provider_with_fake_client(monkeypatch, script, fallbacks):
+    monkeypatch.setattr("app.ai.gemini_provider.time.sleep", lambda _s: None)
+    provider = GeminiProvider(api_key="dummy-non-placeholder-key", model="main-model")
+    provider.models = ["main-model", *fallbacks]
+    provider.max_retries = 2
+    fake = _FakeModels(script)
+    monkeypatch.setattr(provider, "_get_client", lambda: SimpleNamespace(models=fake))
+    return provider, fake
+
+
+def _ask(provider):
+    return provider.generate_plan(
+        user_message="hi", user_timezone="UTC", existing_tasks=[], conversation_history=[]
+    )
+
+
+def _api_error(code: int) -> errors.APIError:
+    return errors.APIError(code, {"error": {"message": f"status {code}"}})
+
+
+def test_gemini_retries_503_then_succeeds_on_same_model(monkeypatch) -> None:
+    provider, fake = _provider_with_fake_client(
+        monkeypatch, {"main-model": [_api_error(503), None]}, fallbacks=[]
+    )
+    assert _ask(provider).intent == AIIntent.GENERAL_REPLY
+    assert fake.calls == ["main-model", "main-model"]
+
+
+def test_gemini_falls_back_to_next_model_when_main_stays_busy(monkeypatch) -> None:
+    provider, fake = _provider_with_fake_client(
+        monkeypatch,
+        {"main-model": [_api_error(503)] * 3, "backup-model": [None]},
+        fallbacks=["backup-model"],
+    )
+    assert _ask(provider).intent == AIIntent.GENERAL_REPLY
+    assert fake.calls == ["main-model"] * 3 + ["backup-model"]
+
+
+def test_gemini_skips_retries_on_quota_and_fails_fast_on_bad_key(monkeypatch) -> None:
+    provider, fake = _provider_with_fake_client(
+        monkeypatch,
+        {"main-model": [_api_error(429)], "backup-model": [_api_error(403)]},
+        fallbacks=["backup-model"],
+    )
+    with pytest.raises(AIConfigurationError):
+        _ask(provider)
+    assert fake.calls == ["main-model", "backup-model"]
+
+
+def test_gemini_reports_busy_when_every_model_is_overloaded(monkeypatch) -> None:
+    provider, fake = _provider_with_fake_client(
+        monkeypatch,
+        {"main-model": [_api_error(503)] * 3, "backup-model": [_api_error(503)] * 3},
+        fallbacks=["backup-model"],
+    )
+    with pytest.raises(Exception) as exc_info:
+        _ask(provider)
+    assert getattr(exc_info.value, "status_code", None) == 503
+    assert len(fake.calls) == 6

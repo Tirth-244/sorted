@@ -1,4 +1,5 @@
 import json
+import time
 from typing import Any
 from google import genai
 from google.genai import errors, types
@@ -22,6 +23,12 @@ from app.utils.logger import get_logger
 logger = get_logger("app.ai.gemini")
 
 PLACEHOLDER_KEYS = {"", "your-gemini-api-key-here", "changeme"}
+
+# Temporary server-side errors: worth retrying the same model after a short wait
+RETRYABLE_SAME_MODEL = {500, 503}
+# Quota exhausted or model unavailable for this key: switch to the next model
+TRY_NEXT_MODEL = {429, 404}
+RETRY_BACKOFF_SECONDS = 1.0
 
 
 # Lightweight schemas sent to Gemini's constrained-decoding engine to avoid
@@ -81,6 +88,9 @@ class GeminiProvider(AIProvider):
         self.model = model or settings.gemini_model
         self.timeout_ms = settings.ai_timeout_seconds * 1000
         self.max_output_tokens = settings.ai_max_output_tokens
+        self.max_retries = settings.ai_max_retries
+        # Main model first, then fallbacks (duplicates removed, order kept)
+        self.models = list(dict.fromkeys([self.model, *settings.gemini_fallback_models]))
 
     def _get_client(self) -> genai.Client:
         cleaned_key = self.api_key.strip()
@@ -117,14 +127,63 @@ class GeminiProvider(AIProvider):
             response_schema=_GeminiStructuredPlanSchema,
         )
 
+        response = self._generate_with_fallback(client, contents, config)
+        return self._parse_response(response)
+
+    def _generate_with_fallback(
+        self, client: genai.Client, contents: str, config: types.GenerateContentConfig
+    ) -> Any:
+        """Call Gemini, retrying temporary errors and falling back to other free models.
+
+        - 500/503 (overloaded): retry the same model with a short backoff.
+        - 429 (quota) / 404 (model unavailable): move straight to the next model.
+        - Anything else (bad key, token limit, ...): fail immediately.
+        The whole loop stays inside the configured AI timeout budget.
+        """
+        deadline = time.monotonic() + self.timeout_ms / 1000
+        last_error: errors.APIError | None = None
+
+        for model in self.models:
+            for attempt in range(self.max_retries + 1):
+                try:
+                    response = self._call_model(client, model, contents, config)
+                    if model != self.model or attempt:
+                        logger.info("Gemini succeeded with model=%s attempt=%s", model, attempt + 1)
+                    return response
+                except errors.APIError as exc:
+                    last_error = exc
+                    code = getattr(exc, "code", None)
+                    logger.warning("Gemini model=%s attempt=%s failed status=%s", model, attempt + 1, code)
+                    if code in RETRYABLE_SAME_MODEL and attempt < self.max_retries:
+                        backoff = RETRY_BACKOFF_SECONDS * (2**attempt)
+                        if time.monotonic() + backoff >= deadline:
+                            break
+                        time.sleep(backoff)
+                        continue
+                    if code in RETRYABLE_SAME_MODEL or code in TRY_NEXT_MODEL:
+                        break  # give up on this model, try the next one
+                    self._handle_api_error(exc)
+            if time.monotonic() >= deadline:
+                break
+
+        assert last_error is not None
+        self._handle_api_error(last_error)
+
+    def _call_model(
+        self,
+        client: genai.Client,
+        model: str,
+        contents: str,
+        config: types.GenerateContentConfig,
+    ) -> Any:
         try:
-            response = client.models.generate_content(
-                model=self.model,
+            return client.models.generate_content(
+                model=model,
                 contents=contents,
                 config=config,
             )
-        except errors.APIError as exc:
-            self._handle_api_error(exc)
+        except errors.APIError:
+            raise
         except TimeoutError as exc:
             logger.warning("Gemini request timed out: %s", exc)
             raise AITimeoutError("AI service timed out. Please try again.") from exc
@@ -135,8 +194,6 @@ class GeminiProvider(AIProvider):
                 raise AITimeoutError("AI service timed out. Please try again.") from exc
             logger.error("Unexpected Gemini client error (%s): %s", type(exc).__name__, exc)
             raise AIProviderError("AI service is temporarily unavailable.") from exc
-
-        return self._parse_response(response)
 
     def _handle_api_error(self, exc: errors.APIError) -> None:
         code = getattr(exc, "code", None)

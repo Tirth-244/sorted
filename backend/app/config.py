@@ -27,7 +27,11 @@ class Settings(BaseSettings):
 
     # AI settings
     gemini_api_key: str | None = None
-    gemini_model: str = "gemini-3.1-flash-lite"
+    gemini_model: str = "gemini-3.5-flash-lite"
+    # Tried in order when the main model is overloaded (503), rate-limited (429) or unavailable (404)
+    gemini_fallback_models: Annotated[list[str], NoDecode] = ["gemini-3.1-flash-lite"]
+    # Extra attempts on the same model for temporary 500/503 errors before moving to the next model
+    ai_max_retries: int = Field(default=2, ge=0, le=5)
     ai_timeout_seconds: int = Field(default=45, ge=5, le=120)
     ai_max_output_tokens: int = Field(default=1024, ge=128, le=8192)
 
@@ -37,7 +41,7 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    @field_validator("cors_origins", mode="before")
+    @field_validator("cors_origins", "gemini_fallback_models", mode="before")
     @classmethod
     def parse_cors_origins(cls, value: str | list[str]) -> list[str]:
         """Allow comma-separated origins in .env as well as JSON lists."""
