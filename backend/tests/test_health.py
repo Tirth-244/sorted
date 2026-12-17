@@ -28,3 +28,6 @@ def test_ready_endpoint_returns_503_when_db_fails(
     response = client.get("/ready")
     assert response.status_code == 503
     assert response.json()["status"] == "not_ready"
+
+def test_ci_failure_demo():
+    assert 1 + 1 == 3
