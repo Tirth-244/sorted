@@ -1,0 +1,61 @@
+name: Sorted CI
+
+on:
+  push:
+    branches:
+      - ci/github-actions-practice
+
+permissions:
+  contents: read
+
+jobs:
+  frontend:
+    runs-on: ubuntu-latest
+
+    defaults:
+      run:
+        working-directory: frontend
+
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build frontend
+        run: npm run build
+
+  backend:
+    runs-on: ubuntu-latest
+
+    defaults:
+      run:
+        working-directory: backend
+
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements-dev.txt
+
+      - name: Run backend tests
+        env:
+          DATABASE_URL: postgresql+psycopg://test:test@127.0.0.1:1/ci_test
+          JWT_SECRET_KEY: test-only-secret-key-at-least-32-characters-long
+        run: python -m pytest -q tests/test_health.py tests/test_auth.py tests/test_tasks.py tests/test_isolation.py
