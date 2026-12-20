@@ -1,9 +1,17 @@
 # Production overrides for EC2 (HTTPS with Let's Encrypt).
-# Enable on the server by adding this line to .env:
+# Set IMAGE_TAG to the published commit SHA in the server's .env and add:
 #   COMPOSE_FILE=docker-compose.yml:docker-compose.prod.yml
 # Local development ignores this file.
 
 services:
+  backend:
+    build: !reset null
+    image: ghcr.io/tirth-244/sorted-backend:${IMAGE_TAG:?IMAGE_TAG is required}
+
+  frontend:
+    build: !reset null
+    image: ghcr.io/tirth-244/sorted-frontend:${IMAGE_TAG:?IMAGE_TAG is required}
+
   nginx:
     ports:
       - "443:443"
